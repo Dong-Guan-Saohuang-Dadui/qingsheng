@@ -2,12 +2,12 @@
 
 只接讯飞「语音听写（流式版）」的 Windows 轻量工具。C# / WinForms，无第三方依赖，无模型。
 
-当前版本：**v0.2.0** · [下载最新版](https://github.com/Dong-Guan-Saohuang-Dadui/qingsheng/releases/latest) · [更新日志](CHANGELOG.md)
+当前版本：**v0.3.0** · [下载最新版](https://github.com/Dong-Guan-Saohuang-Dadui/qingsheng/releases/latest) · [更新日志](CHANGELOG.md)
 
 ## 使用
 
 F5 开始录音，再按 F5 结束。也会在讯飞判断停顿结束后自动完成，连续录音每 55 秒自动分段，停止后按顺序拼接最终文字；每段分别占用一次 API 调用。
-识别最终文字通过 Windows Unicode 键盘事件直接输入，不使用剪贴板。
+默认通过 WM_CHAR 字符消息将最终文字直接输入到焦点控件，不使用剪贴板和逐字延迟。设置中可关闭全局 WM_CHAR，恢复微信用字符消息、其他应用用 Unicode 键盘事件。部分自定义输入框可能不支持字符消息。
 默认只向开始录音时的窗口输入，切换窗口则保留结果并提示。
 托盘右键 → 设置，或双击话筒图标。
 
@@ -45,7 +45,8 @@ F5 开始录音，再按 F5 结束。也会在讯飞判断停顿结束后自动�
 ## 构建与验证
 
 powershell -ExecutionPolicy Bypass -File build.ps1
-XunfeiLite.exe --self-test
+powershell -ExecutionPolicy Bypass -File build.ps1 -SelfTest
+XunfeiLite.Tests.exe --self-test
 查看 self-test.txt。已覆盖分段音频顺序、乱序结果拼接、麦克风选择、增益与限幅、旧配置兼容、参数映射、动态修正、Unicode 输入事件、配置序列化和屏幕外坐标恢复。
 已通过 65 秒录音的真实接口分段测试，以及本机麦克风采集和设置窗口开关检查。方言授权和多种目标应用的输入兼容性仍需实际使用验证。
 
@@ -65,4 +66,6 @@ MIT License。请使用自己的讯飞 API 凭据；本仓库不包含个人配�
 
 同一个麦克风持续采集，按 16kHz/16bit 单声道音频字节数每 55 秒切段，约第 54 秒准备下一条连接；切换期间音频暂存在有界内存缓存，不保存到磁盘。各段独立完成后按录音顺序拼接，最终只输入一次。达到设置的停顿时间仍会由讯飞自动结束。切段边缘的单词和标点仍由识别引擎决定；此功能不能保证任意网络条件下完全无损。
 
-开发测试：`--self-test` 覆盖 1/55/110/125 秒切段、PCM 无丢失/重复、乱序完成拼接及麦克风配置；`--mic-test` 仅本地短暂采集并输出音量信息；`--stream-test file.pcm` 会把指定 16kHz/16bit 单声道 PCM 按实时速度发到已配置的讯飞 API，并消耗相应调用次数，不向其他窗口输入文字。
+开发测试：单独使用 build.ps1 -SelfTest 构建自检程序；正式 EXE 不包含调试入口或运行日志功能。
+
+麦克风不存在、被占用或采集异常时，右下角显示提示，两秒后自动消失，不抢焦点。

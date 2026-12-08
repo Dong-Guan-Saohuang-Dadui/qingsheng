@@ -32,6 +32,8 @@ class SegmentedSession : IDisposable {
  Task<Part> prepared;
  Task<string> worker;
  Recorder recorder;
+
+
  Exception captureError;
  bool disposed;
  public SegmentedSession(Credentials c,AppOptions options,Action<string> partial)

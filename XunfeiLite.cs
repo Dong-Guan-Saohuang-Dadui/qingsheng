@@ -15,15 +15,16 @@ using System.Windows.Forms;
 
 [assembly:System.Reflection.AssemblyTitle("轻声 QingSheng")]
 [assembly:System.Reflection.AssemblyProduct("轻声 QingSheng")]
-[assembly:System.Reflection.AssemblyVersion("0.2.0.0")]
-[assembly:System.Reflection.AssemblyFileVersion("0.2.0.0")]
+[assembly:System.Reflection.AssemblyVersion("0.3.0.0")]
+[assembly:System.Reflection.AssemblyFileVersion("0.3.0.0")]
 
 namespace XunfeiLite {
+class MicrophoneUnavailableException : Exception {public MicrophoneUnavailableException(string message):base(message){}}
 static class Program {
  [STAThread] static void Main(string[] args) {
+#if TESTING
   if(args.Contains("--self-test")){ try{ SelfTest.Run(); }catch(Exception ex){File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"self-test.txt"),ex.GetType().FullName+" "+ex.Message+"\r\n"+ex.StackTrace);Environment.ExitCode=1;} return; }
-  if(args.Length==2&&args[0]=="--stream-test"){try{ContinuousTests.LiveFile(args[1]);}catch(Exception ex){File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"stream-test.txt"),ex.ToString());Environment.ExitCode=1;}return;}
-  if(args.Contains("--mic-test")){try{ContinuousTests.MicTest();}catch(Exception ex){File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"mic-test.txt"),ex.Message);Environment.ExitCode=1;}return;}
+#endif
   bool fresh; using(var mutex=new Mutex(true,"Local\\XunfeiLite.Singleton",out fresh)) {
    if(!fresh)return; Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); Application.Run(new Host());
   }
@@ -66,15 +67,14 @@ class Recorder : IDisposable {
  public static void ApplyGain(byte[] bytes,int percent){if(percent==100)return;percent=Math.Max(0,Math.Min(400,percent));for(int i=0;i+1<bytes.Length;i+=2){int sample=(short)(bytes[i]|bytes[i+1]<<8);sample=Math.Max(short.MinValue,Math.Min(short.MaxValue,sample*percent/100));bytes[i]=(byte)(sample&255);bytes[i+1]=(byte)((sample>>8)&255);}}
  [StructLayout(LayoutKind.Sequential)] struct Format{public ushort tag,channels;public uint rate,bytes;public ushort align,bits,extra;}
  [StructLayout(LayoutKind.Sequential)] struct Header{public IntPtr data;public uint length,recorded;public UIntPtr user;public uint flags,loops;public IntPtr next;public UIntPtr reserved;}
- delegate void Callback(IntPtr h,uint msg,IntPtr instance,IntPtr p1,IntPtr p2);
- [DllImport("winmm.dll")] static extern int waveInOpen(out IntPtr h,uint id,ref Format f,Callback callback,IntPtr instance,uint flags);
+ [DllImport("winmm.dll")] static extern int waveInOpen(out IntPtr h,uint id,ref Format f,IntPtr callback,IntPtr instance,uint flags);
  [DllImport("winmm.dll")] static extern int waveInPrepareHeader(IntPtr h,IntPtr header,uint size);
  [DllImport("winmm.dll")] static extern int waveInAddBuffer(IntPtr h,IntPtr header,uint size);
  [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct Caps {public ushort manufacturer,product;public uint version;[MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)]public string name;public uint formats;public ushort channels,reserved;}
  [DllImport("winmm.dll")] static extern uint waveInGetNumDevs();
  [DllImport("winmm.dll",CharSet=CharSet.Unicode)] static extern int waveInGetDevCapsW(UIntPtr id,out Caps caps,uint size);
  public static List<MicDevice> Devices(){var result=new List<MicDevice>{new MicDevice(-1,"系统默认麦克风")};for(uint i=0;i<waveInGetNumDevs();i++){Caps caps;if(waveInGetDevCapsW((UIntPtr)i,out caps,(uint)Marshal.SizeOf(typeof(Caps)))==0)result.Add(new MicDevice((int)i,caps.name));}return result;}
- public static int ResolveDevice(AppOptions o,List<MicDevice> devices){if(o.MicrophoneId<0)return -1;var match=devices.FirstOrDefault(d=>d.Id==o.MicrophoneId&&d.Name==o.MicrophoneName)??devices.FirstOrDefault(d=>d.Id>=0&&d.Name==o.MicrophoneName);if(match==null)throw new Exception("所选麦克风已断开，请在设置中重新选择设备。");return match.Id;}
+ public static int ResolveDevice(AppOptions o,List<MicDevice> devices){if(o.MicrophoneId<0){if(!devices.Any(d=>d.Id>=0))throw new MicrophoneUnavailableException("未检测到麦克风，请连接设备后重试。");return -1;}var match=devices.FirstOrDefault(d=>d.Id==o.MicrophoneId&&d.Name==o.MicrophoneName)??devices.FirstOrDefault(d=>d.Id>=0&&d.Name==o.MicrophoneName);if(match==null)throw new MicrophoneUnavailableException("所选麦克风已断开，请在设置中重新选择设备。");return match.Id;}
  public static int Level(byte[] bytes){double sum=0;int n=bytes.Length/2;if(n==0)return 0;for(int i=0;i+1<bytes.Length;i+=2){double v=(short)(bytes[i]|bytes[i+1]<<8)/32768.0;sum+=v*v;}double db=20*Math.Log10(Math.Sqrt(sum/n)+1e-9);return Math.Max(0,Math.Min(100,(int)((db+60)*100/60)));}
  int device=-1;
  public Recorder(Action<byte[]> consume,int device):this(consume){this.device=device;}
@@ -82,12 +82,38 @@ class Recorder : IDisposable {
  [DllImport("winmm.dll")] static extern int waveInReset(IntPtr h);
  [DllImport("winmm.dll")] static extern int waveInUnprepareHeader(IntPtr h,IntPtr header,uint size);
  [DllImport("winmm.dll")] static extern int waveInClose(IntPtr h);
- IntPtr handle;Callback callback;Action<byte[]> consume;List<IntPtr> headers=new List<IntPtr>();volatile bool closing;uint size=(uint)Marshal.SizeOf(typeof(Header));
- public Recorder(Action<byte[]> consume){this.consume=consume;callback=OnData;}
- static void Check(int code){if(code!=0)throw new Exception("麦克风错误 "+code+"，请检查默认录音设备及麦克风权限。");}
- public void Start(){var f=new Format{tag=1,channels=1,rate=16000,bytes=32000,align=2,bits=16};Check(waveInOpen(out handle,unchecked((uint)device),ref f,callback,IntPtr.Zero,0x30000));try{for(int i=0;i<8;i++){var h=new Header{data=Marshal.AllocHGlobal(1280),length=1280};IntPtr p=Marshal.AllocHGlobal((int)size);Marshal.StructureToPtr(h,p,false);headers.Add(p);Check(waveInPrepareHeader(handle,p,size));Check(waveInAddBuffer(handle,p,size));}Check(waveInStart(handle));}catch{Dispose();throw;}}
- void OnData(IntPtr h,uint msg,IntPtr instance,IntPtr p1,IntPtr p2){if(msg!=0x3c0)return;try{var head=(Header)Marshal.PtrToStructure(p1,typeof(Header));if(head.recorded>0){var bytes=new byte[head.recorded];Marshal.Copy(head.data,bytes,0,bytes.Length);consume(bytes);}if(!closing)waveInAddBuffer(handle,p1,size);}catch{closing=true;}}
- public void Dispose(){if(handle==IntPtr.Zero)return;closing=true;waveInReset(handle);foreach(var p in headers){waveInUnprepareHeader(handle,p,size);var h=(Header)Marshal.PtrToStructure(p,typeof(Header));Marshal.FreeHGlobal(h.data);Marshal.FreeHGlobal(p);}headers.Clear();waveInClose(handle);handle=IntPtr.Zero;GC.KeepAlive(callback);}
+ IntPtr handle;readonly Action<byte[]> consume;readonly List<IntPtr> headers=new List<IntPtr>();volatile bool closing;uint size=(uint)Marshal.SizeOf(typeof(Header));
+ readonly AutoResetEvent signal=new AutoResetEvent(false);readonly TaskCompletionSource<bool> ready=new TaskCompletionSource<bool>();Task captureTask;int started,disposed,nextBuffer;
+ // If a broken driver refuses to release a buffer, keep its memory and event alive.
+ static readonly List<Recorder> retained=new List<Recorder>();
+ public Recorder(Action<byte[]> consume){this.consume=consume;}
+ static void Check(int code){if(code==0)return;if(code==4)throw new MicrophoneUnavailableException("麦克风设备正在被占用，可能是独占模式。请关闭占用应用的录音或更换麦克风后重试。");if(code==2||code==6)throw new MicrophoneUnavailableException("麦克风不可用或驱动未就绪，请刷新设备列表后重新选择。");throw new MicrophoneUnavailableException("麦克风错误 "+code+"，请检查录音设备和麦克风权限。");}
+ public void Start(){
+  if(Interlocked.Exchange(ref started,1)!=0)throw new InvalidOperationException("录音已经启动。");
+  captureTask=Task.Run(()=>CaptureLoop());
+  if(Task.WhenAny(ready.Task,Task.Delay(3000)).GetAwaiter().GetResult()!=ready.Task){Dispose();throw new MicrophoneUnavailableException("麦克风启动超时，请检查设备连接或占用情况。");}
+  ready.Task.GetAwaiter().GetResult();
+ }
+ void ReadCompleted(bool requeue){for(int n=0;n<headers.Count;n++){IntPtr p=headers[nextBuffer];var head=(Header)Marshal.PtrToStructure(p,typeof(Header));if((head.flags&1)==0)break;nextBuffer=(nextBuffer+1)%headers.Count;if(head.recorded>0){var bytes=new byte[head.recorded];Marshal.Copy(head.data,bytes,0,bytes.Length);consume(bytes);}if(requeue&&!closing)Check(waveInAddBuffer(handle,p,size));}}
+ void CaptureLoop(){
+  try{
+   var f=new Format{tag=1,channels=1,rate=16000,bytes=32000,align=2,bits=16};
+   Check(waveInOpen(out handle,unchecked((uint)device),ref f,signal.SafeWaitHandle.DangerousGetHandle(),IntPtr.Zero,0x50000));
+   if(closing)return;
+   for(int i=0;i<8;i++){var h=new Header{data=Marshal.AllocHGlobal(1280),length=1280};IntPtr p=Marshal.AllocHGlobal((int)size);Marshal.StructureToPtr(h,p,false);headers.Add(p);Check(waveInPrepareHeader(handle,p,size));Check(waveInAddBuffer(handle,p,size));}
+   Check(waveInStart(handle));ready.TrySetResult(true);
+   while(!closing){signal.WaitOne(100);if(!closing)ReadCompleted(true);}
+  }catch(Exception ex){ready.TrySetException(ex is MicrophoneUnavailableException?ex:new MicrophoneUnavailableException("麦克风采集异常，请重新连接设备后重试。"));}
+  finally{
+   closing=true;bool safe=true;
+   try{
+    if(handle!=IntPtr.Zero){int reset=waveInReset(handle);if(reset==0){try{ReadCompleted(false);}catch{}}foreach(var p in headers){var head=(Header)Marshal.PtrToStructure(p,typeof(Header));if((head.flags&2)!=0&&waveInUnprepareHeader(handle,p,size)!=0){safe=false;continue;}Marshal.FreeHGlobal(head.data);Marshal.FreeHGlobal(p);}if(waveInClose(handle)!=0)safe=false;handle=IntPtr.Zero;}
+   }catch{safe=false;}
+   if(safe){headers.Clear();signal.Dispose();}else lock(retained)retained.Add(this);
+  }
+ }
+ public void Dispose(){if(Interlocked.Exchange(ref disposed,1)!=0)return;closing=true;try{signal.Set();}catch(ObjectDisposedException){}if(captureTask!=null){try{captureTask.Wait(500);}catch(AggregateException){}}else signal.Dispose();}
+
 }
 static class Native {
  [StructLayout(LayoutKind.Sequential)] public struct Input {public uint type;public InputUnion data;}
@@ -96,14 +122,47 @@ static class Native {
  [StructLayout(LayoutKind.Sequential)] public struct MouseInput {public int x,y;public uint mouseData,flags,time;public UIntPtr extra;}
  [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint count,Input[] inputs,int size);
  public static Input[] TextInputs(string text){var result=new List<Input>();foreach(char ch in text){if(ch=='\r')continue;bool special=ch=='\n'||ch=='\t';ushort vk=special?(ushort)(ch=='\n'?13:9):(ushort)0;ushort scan=special?(ushort)0:(ushort)ch;uint flag=special?0u:4u;result.Add(new Input{type=1,data=new InputUnion{keyboard=new KeyboardInput{key=vk,scan=scan,flags=flag}}});result.Add(new Input{type=1,data=new InputUnion{keyboard=new KeyboardInput{key=vk,scan=scan,flags=flag|2u}}});}return result.ToArray();}
- public static void TypeUnicode(string text,IntPtr expectedWindow){var inputs=TextInputs(text);for(int i=0;i<inputs.Length;i+=64){if(GetForegroundWindow()!=expectedWindow)throw new Exception("输入期间窗口已切换，已停止。可在托盘查看完整结果。");var batch=inputs.Skip(i).Take(64).ToArray();uint sent=SendInput((uint)batch.Length,batch,Marshal.SizeOf(typeof(Input)));if(sent!=(uint)batch.Length)throw new Exception("直接输入被目标程序拦截。请检查目标窗口权限；可在托盘查看识别结果。");}}
+ public static bool UsesCharacterMessages(string processName){return string.Equals(processName,"Weixin",StringComparison.OrdinalIgnoreCase)||string.Equals(processName,"WeChat",StringComparison.OrdinalIgnoreCase);}
+ static bool IsWeChat(IntPtr window){try{uint pid;GetWindowThreadProcessId(window,out pid);using(var p=System.Diagnostics.Process.GetProcessById((int)pid))return UsesCharacterMessages(p.ProcessName);}catch{return false;}}
+ static void CheckTarget(IntPtr expectedWindow){if(GetForegroundWindow()!=expectedWindow)throw new Exception("输入期间窗口已切换，已停止。可在托盘查看完整结果。");}
+ [DllImport("user32.dll",EntryPoint="PostMessageW",SetLastError=true)] static extern bool PostMessage(IntPtr window,uint message,UIntPtr wParam,IntPtr lParam);
+ [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent,IntPtr child);
+ public static char[] CharacterMessages(string text){return text.Replace("\r\n","\n").Replace("\r","\n").ToCharArray();}
+ static IntPtr FocusedInputWindow(IntPtr target){uint pid;uint thread=GetWindowThreadProcessId(target,out pid);var info=new GuiInfo{size=(uint)Marshal.SizeOf(typeof(GuiInfo))};if(GetGUIThreadInfo(thread,ref info)&&info.focus!=IntPtr.Zero&&(info.focus==target||IsChild(target,info.focus)))return info.focus;return target;}
+ static void TypeCharacters(string text,IntPtr target,Func<bool> stopped){
+  CheckTarget(target);IntPtr input=FocusedInputWindow(target);
+  foreach(char ch in CharacterMessages(text)){
+   if(stopped())return;CheckTarget(target);
+   if(FocusedInputWindow(target)!=input)throw new Exception("输入控件焦点已切换，已停止。可在托盘查看完整结果。");
+   if(!PostMessage(input,0x102,new UIntPtr((uint)ch),new IntPtr(1)))throw new Exception("字符消息发送失败，可在托盘查看完整结果。");
+  }
+ }
+ public static async Task TypeUnicodeAsync(string text,IntPtr expectedWindow,int hotkey,Func<bool> stopped,bool globalWmChar){
+  for(int n=0;n<100;n++){
+   if(stopped())return;CheckTarget(expectedWindow);
+   bool held=(GetAsyncKeyState(hotkey)&0x8000)!=0||(GetAsyncKeyState(16)&0x8000)!=0||(GetAsyncKeyState(17)&0x8000)!=0||(GetAsyncKeyState(18)&0x8000)!=0;
+   if(!held)break;if(n==99)throw new Exception("快捷键或修饰键仍未松开，未输入文字。可在托盘查看完整结果。");await Task.Delay(20);
+  }
+  if(globalWmChar||IsWeChat(expectedWindow)){TypeCharacters(text,expectedWindow,stopped);return;}
+  var inputs=TextInputs(text);
+  for(int i=0;i<inputs.Length;i+=64){
+   if(stopped())return;CheckTarget(expectedWindow);var batch=inputs.Skip(i).Take(64).ToArray();
+   if(SendInput((uint)batch.Length,batch,Marshal.SizeOf(typeof(Input)))!=(uint)batch.Length)throw new Exception("直接输入被目标程序拦截。请检查目标窗口权限；可在托盘查看识别结果。");
+  }
+ }
+ [StructLayout(LayoutKind.Sequential)] struct GuiInfo {public uint size,flags;public IntPtr active,focus,capture,menuOwner,moveSize,caret;public int left,top,right,bottom;}
+ [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref GuiInfo info);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint processId);
+ [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
  [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h,int id,uint modifiers,uint key);
  [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h,int id);
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 }
+#if TESTING
 static class SelfTest {
  public static void Run(){FeatureTests.Run();if(Marshal.SizeOf(typeof(Native.Input))!=40)throw new Exception("x64 INPUT layout failed");var typed=Native.TextInputs("中A😀\r\n\t");if(typed.Length!=12||typed[0].data.keyboard.scan!='中'||typed[0].data.keyboard.flags!=4||typed[1].data.keyboard.flags!=6||typed[8].data.keyboard.key!=13||typed[10].data.keyboard.key!=9)throw new Exception("Unicode input test failed");var j=new JavaScriptSerializer();var s=new SortedDictionary<int,string>();Session.Apply(s,j.Deserialize<Dictionary<string,object>>("{\"sn\":0,\"ws\":[{\"cw\":[{\"w\":\"你\"}]}]}"));Session.Apply(s,j.Deserialize<Dictionary<string,object>>("{\"sn\":1,\"pgs\":\"rpl\",\"rg\":[0,0],\"ws\":[{\"cw\":[{\"w\":\"你好。\"}]}]}"));if(string.Concat(s.Values)!="你好。")throw new Exception("Replacement test failed");var c=new Credentials{AppId="test",ApiKey="key",ApiSecret="secret"};string url=Session.Url(c,"Tue, 10 Jul 2019 07:35:43 GMT");if(!url.StartsWith("wss://iat-api.xfyun.cn/v2/iat?authorization="))throw new Exception("URL test failed");File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"self-test.txt"),"PASS: 55s segmentation (1/55/110/125s), exact PCM ordering, ordered asynchronous finals, microphone selection/persistence/missing-device recovery and level meter; ASR parameter mapping (Mandarin/English/dialect), settings round-trip, geometry recovery, validation, microphone icon; Unicode input events (Chinese, ASCII, surrogate pair, newline, tab), x64 INPUT layout, dynamic replacement, WebSocket authentication URL\r\n");}
 }
+#endif
 }
 
 

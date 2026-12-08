@@ -9,7 +9,7 @@ namespace XunfeiLite {
 class AppOptions {
  public int MicrophoneId=-1;public string MicrophoneName="";public int MicrophoneGainPercent=100;
  public int Eos=10000;public bool Punctuation=true,Numbers=true;public string Language="zh_cn",Accent="mandarin",Domain="iat",Script="zh-cn";
- public bool ShowWindow=true,ShowIdle=true,LiveText=true,Blink=true,AutoInput=true,OriginalWindow=true;
+ public bool GlobalWmChar=true;public bool ShowWindow=true,ShowIdle=true,LiveText=true,Blink=true,AutoInput=true,OriginalWindow=true;
  public int Width=260,Height=64,X=int.MinValue,Y=int.MinValue,Opacity=92;
  public static string FileName {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XunfeiLite","options.json");}}
  public static AppOptions Load(){try{var o=new JavaScriptSerializer().Deserialize<AppOptions>(File.ReadAllText(FileName));o.Validate();return o;}catch{return new AppOptions();}}
@@ -67,10 +67,14 @@ class Settings : Form {
   var position=new FlowLayoutPanel{AutoSize=true};var right=new Button{Text="放到右下角",AutoSize=true};var read=new Button{Text="读取浮窗位置",AutoSize=true};var demo=new Button{Text="预览 / 拖动调整",AutoSize=true};position.Controls.AddRange(new Control[]{right,read,demo});Add("位置调整",position);
   Note("浮窗可拖动；拖动边缘或右下角可缩放。拖动和缩放后会立即保存。屏幕变化后会恢复到可见区域。");
   var input=Check("识别结束后直接输入到光标处",current.AutoInput);Add("自动输入",input);var original=Check("只输入到开始录音时的窗口",current.OriginalWindow);Add("输入目标",original);Note("取消窗口限制后，会输入到结束识别时的当前光标。实时文字显示在浮窗中，识别完成后再输入最终文字；不使用剪贴板。");
-  Func<AppOptions> collect=()=>{var o=current.Copy();o.MicrophoneGainPercent=(int)gain.Value;var selectedMic=micChoice.SelectedItem as MicDevice;if(selectedMic!=null&&!selectedMic.Name.EndsWith("（已断开）")){o.MicrophoneId=selectedMic.Id;o.MicrophoneName=selectedMic.Id<0?"":selectedMic.Name;}o.Language=mode.SelectedIndex==1?"en_us":"zh_cn";o.Domain=mode.SelectedIndex==2?"xfime-mianqie":"iat";o.Accent=mode.SelectedIndex==3?accent.Text.Trim():"mandarin";o.Eos=(int)eos.Value;o.Punctuation=punctuation.Checked;o.Numbers=numbers.Checked;o.Script=script.SelectedIndex==1?"zh-hk":"zh-cn";o.ShowWindow=show.Checked;o.ShowIdle=idle.Checked;o.LiveText=live.Checked;o.Blink=blink.Checked;o.Width=(int)width.Value;o.Height=(int)height.Value;o.X=(int)x.Value;o.Y=(int)y.Value;o.Opacity=(int)opacity.Value;o.AutoInput=input.Checked;o.OriginalWindow=original.Checked;return o;};
+  var globalWmChar=Check("全局 WM_CHAR 直接输入（推荐）",current.GlobalWmChar);Add("文字输入方式",globalWmChar);Note("默认开启：直接向输入框发送文字，可避免微信模拟按键吞字，无需剪贴板或逐字延迟。部分应用可能不支持；若无法输入，可关闭此项，恢复微信使用字符消息、其他应用使用模拟键盘。");
+  Func<AppOptions> collect=()=>{var o=current.Copy();o.MicrophoneGainPercent=(int)gain.Value;var selectedMic=micChoice.SelectedItem as MicDevice;if(selectedMic!=null&&!selectedMic.Name.EndsWith("（已断开）")){o.MicrophoneId=selectedMic.Id;o.MicrophoneName=selectedMic.Id<0?"":selectedMic.Name;}o.Language=mode.SelectedIndex==1?"en_us":"zh_cn";o.Domain=mode.SelectedIndex==2?"xfime-mianqie":"iat";o.Accent=mode.SelectedIndex==3?accent.Text.Trim():"mandarin";o.Eos=(int)eos.Value;o.Punctuation=punctuation.Checked;o.Numbers=numbers.Checked;o.Script=script.SelectedIndex==1?"zh-hk":"zh-cn";o.ShowWindow=show.Checked;o.ShowIdle=idle.Checked;o.LiveText=live.Checked;o.Blink=blink.Checked;o.Width=(int)width.Value;o.Height=(int)height.Value;o.X=(int)x.Value;o.Y=(int)y.Value;o.Opacity=(int)opacity.Value;o.GlobalWmChar=globalWmChar.Checked;o.AutoInput=input.Checked;o.OriginalWindow=original.Checked;return o;};
 
   Page(tabs,"快捷键与启动");var key=Choice(EnumerableKeys());key.SelectedIndex=hotkey.Key-(int)Keys.F1;Add("录音快捷键",key);var mods=new FlowLayoutPanel{AutoSize=true};var ctrl=Check("Ctrl",(hotkey.Modifiers&2)!=0);var alt=Check("Alt",(hotkey.Modifiers&1)!=0);var shift=Check("Shift",(hotkey.Modifiers&4)!=0);mods.Controls.AddRange(new Control[]{ctrl,alt,shift});Add("组合键",mods);Note("按一次开始，再按一次结束。运行时会独占所选按键；快捷键冲突时保留原设置。");var startup=Check("登录 Windows 后自动启动轻声",Startup.Enabled);Add("开机自启动",startup);Note("自启动使用当前用户启动项；开关修改后立即生效。");
   Page(tabs,"讯飞凭据");var id=new TextBox{Text=c.AppId,Width=320};var api=new TextBox{Text=c.ApiKey,Width=320,UseSystemPasswordChar=true};var secret=new TextBox{Text=c.ApiSecret,Width=320,UseSystemPasswordChar=true};Add("APPID",id);Add("APIKey",api);Add("APISecret",secret);Note("凭据在本机使用 Windows DPAPI 加密保存。音频只发送给讯飞语音听写 API，不保存录音。");
+  Page(tabs,"关于");Add("轻声 QingSheng",new Label{Text=AboutWindow.VersionText,AutoSize=true});
+  var projectLink=new LinkLabel{Text="GitHub 项目主页",AutoSize=true};projectLink.LinkClicked+=(s,e)=>{try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AboutWindow.Repository){UseShellExecute=true});}catch{MessageBox.Show(AboutWindow.Repository,"GitHub 地址");}};Add("开源项目",projectLink);
+  var updateButton=new Button{Text="检查更新 / 发行版与反馈",AutoSize=true};updateButton.Click+=async(s,e)=>{var window=new AboutWindow();window.Show();await window.CheckUpdate();};Add("软件更新",updateButton);Note("检查 GitHub 最新正式发行版，不会自动下载或安装。检查失败时可通过项目主页手动查看。");
   bool syncing=false;Rectangle lastGeometry=geometry();var numericTimer=new System.Windows.Forms.Timer{Interval=350};var credentialTimer=new System.Windows.Forms.Timer{Interval=600};var geometryTimer=new System.Windows.Forms.Timer{Interval=250};
   Action<string,bool> notify=(message,ok)=>{feedback.Text=message;feedback.ForeColor=ok?Color.FromArgb(30,125,75):Color.Firebrick;};
   Func<string> optionJson=()=>new JavaScriptSerializer().Serialize(current);string savedOptions=optionJson();
@@ -81,7 +85,7 @@ class Settings : Form {
   numericTimer.Tick+=(s,e)=>{numericTimer.Stop();saveOptions();};credentialTimer.Tick+=(s,e)=>saveCredentials();
   Action scheduleNumbers=()=>{if(syncing)return;numericTimer.Stop();numericTimer.Start();feedback.Text="正在应用…";feedback.ForeColor=Color.DimGray;};
   foreach(var n in numeric){n.ValueChanged+=(s,e)=>scheduleNumbers();n.TextChanged+=(s,e)=>scheduleNumbers();}
-  foreach(var check in new[]{punctuation,numbers,show,idle,live,blink,input,original})check.CheckedChanged+=(s,e)=>saveOptions();
+  foreach(var check in new[]{punctuation,numbers,show,idle,live,blink,input,original,globalWmChar})check.CheckedChanged+=(s,e)=>saveOptions();
   foreach(var combo in new[]{mode,script})combo.SelectedIndexChanged+=(s,e)=>saveOptions();
   accent.TextChanged+=(s,e)=>scheduleNumbers();
   foreach(var box in new[]{id,api,secret})box.TextChanged+=(s,e)=>{if(syncing)return;credentialTimer.Stop();credentialTimer.Start();feedback.Text="正在保存凭据…";feedback.ForeColor=Color.DimGray;};
